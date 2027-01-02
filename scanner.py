@@ -11,6 +11,7 @@ import requests
 # (แต่แนะนำให้ใช้ Repository แบบ Public หากสแกนเกิน 100 คู่ เพื่อไม่ให้กินโควต้า Private Repo 2,000 นาที/เดือน)
 MIN_QUOTE_VOL_USD = 20_000_000  # วอลุ่ม 24 ชม. ขั้นต่ำ ($20M)
 MAX_PAIRS = 600                  # จำนวนเหรียญสูงสุดที่สแกนต่อรอบ
+SEND_HEARTBEAT = True            # True = ส่งแจ้งเตือนสถานะทุกรอบแม้ไม่พบสัญญาณ (0 signals)
 
 EXCLUDED_BASES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "EUR", "USDE", "USD1", "RLUSD", "BUSD"}
 MAJOR_COINS = {"BTCUSDT", "ETHUSDT", "BNBUSDT", "XRPUSDT", "TRXUSDT"}
@@ -28,7 +29,7 @@ USE_KZ = 0  # แนะนำ 0 สำหรับคริปโต, หาก�
 ADX_LEN = 14
 ATR_LEN = 14
 
-WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
+WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
 
 
 def get_dynamic_symbols(min_quote_vol_usd: float = MIN_QUOTE_VOL_USD, max_pairs: int = MAX_PAIRS):
@@ -434,10 +435,38 @@ def send_discord(sig: dict):
     resp.raise_for_status()
 
 
+def send_discord_heartbeat(total_scanned: int, found: int, errors: int):
+    if not WEBHOOK_URL:
+        print("DISCORD_WEBHOOK_URL not set -> heartbeat skipped")
+        return
+    tz_th = datetime.timezone(datetime.timedelta(hours=7))
+    ts_th = datetime.datetime.now(tz=tz_th).strftime("%Y-%m-%d %H:%M (GMT+7)")
+    mode_tag = "Sniper Mode" if SNIPER_MODE == 1 else "Normal Mode"
+    payload = {
+        "embeds": [
+            {
+                "title": "Heartbeat — 1H Spot Scanner",
+                "description": f"Prop Low-DD [Auto TF + ICT] | **{mode_tag}**\nระบบยังทำงานปกติ",
+                "color": 0x2962FF if errors == 0 else 0xFFA000,
+                "fields": [
+                    {"name": "Pairs Scanned", "value": f"`{total_scanned}`", "inline": True},
+                    {"name": "Signals Found", "value": f"`{found}`", "inline": True},
+                    {"name": "Errors", "value": f"`{errors}`", "inline": True},
+                    {"name": "Checked At", "value": ts_th, "inline": False},
+                ],
+            }
+        ]
+    }
+    resp = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+    resp.raise_for_status()
+    print(f"Heartbeat sent to Discord (HTTP {resp.status_code})")
+
+
 def main():
     symbols = get_dynamic_symbols()
     print(f"Scanning {len(symbols)} USDT Spot pairs...")
     found = 0
+    errors = 0
     for sym, group in symbols.items():
         try:
             sig = evaluate_symbol(sym, group)
@@ -447,9 +476,13 @@ def main():
                 print(f"[SIGNAL] {sym}: {sig['side']} @ {fmt_price(sig['entry'])}")
                 time.sleep(0.5)  # กัน Discord Rate Limit
         except Exception as e:
+            errors += 1
             print(f"[ERR] {sym}: {e}")
         time.sleep(0.05)  # เว้นจังหวะยิง API เล็กน้อย
-    print(f"Done. Signals found: {found}")
+    print(f"Done. Signals found: {found}, Errors: {errors}")
+
+    if SEND_HEARTBEAT and found == 0:
+        send_discord_heartbeat(len(symbols), found, errors)
 
 
 if __name__ == "__main__":
